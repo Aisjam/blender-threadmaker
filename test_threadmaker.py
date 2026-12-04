@@ -16,12 +16,13 @@ def run(name, segments, angle=0, inward=False, **kwargs):
  for f in bm.faces:f.select_set(len(f.verts)==4)
  bpy.context.tool_settings.mesh_select_mode=(False,False,True)
  bmesh.update_edit_mesh(obj.data)
+ kwargs.setdefault('topology','QUAD' if kwargs.get('quad_runout',True) else 'LEGACY')
  result=bpy.ops.mesh.threadmaker(**kwargs)
  assert result=={'FINISHED'},(name,result)
  bm=bmesh.from_edit_mesh(obj.data)
  assert all(e.is_manifold for e in bm.edges),(name,'nonmanifold',sum(not e.is_manifold for e in bm.edges))
  assert all(v.link_edges for v in bm.verts)
- assert all(len(f.verts)==4 or len(f.verts)==segments for f in bm.faces) if kwargs.get('quad_runout', True) else True
+ assert all(len(f.verts)==4 or len(f.verts)==segments for f in bm.faces) if kwargs['topology']=='QUAD' else True
  assert all(e.is_contiguous for e in bm.edges)
  assert any(f.select for f in bm.faces)
  assert all(f.calc_area()>1e-14 for f in bm.faces)
@@ -44,7 +45,7 @@ bm=bmesh.from_edit_mesh(obj.data)
 for e in bm.edges:
  if abs(e.verts[0].co.z-e.verts[1].co.z)<1e-7:e.select_set(True)
 bmesh.update_edit_mesh(obj.data)
-assert bpy.ops.mesh.threadmaker()=={'FINISHED'}
+assert bpy.ops.mesh.threadmaker(topology='QUAD')=={'FINISHED'}
 bm=bmesh.from_edit_mesh(obj.data)
 assert all(e.is_manifold for e in bm.edges)
 print('PASS two edge loops',len(bm.verts),len(bm.faces))
@@ -62,7 +63,7 @@ bm=bmesh.from_edit_mesh(mesh)
 for f in bm.faces:
  if len(f.verts)==4 and -0.00501<=min(v.co.z for v in f.verts) and max(v.co.z for v in f.verts)<=.00501:f.select_set(True)
 bmesh.update_edit_mesh(mesh)
-assert bpy.ops.mesh.threadmaker()=={'FINISHED'}
+assert bpy.ops.mesh.threadmaker(topology='QUAD')=={'FINISHED'}
 bm=bmesh.from_edit_mesh(mesh)
 assert all(e.is_manifold for e in bm.edges)
 assert sum(1 for f in bm.faces if len(f.verts)==4 and abs(f.calc_center_median().z)>.0055)==64
@@ -75,7 +76,7 @@ run('bevel with rounded runout',48,bevel=.25,bevel_segments=4,runout=.65)
 run('high bevel multi-start',32,bevel=.40,bevel_segments=6,starts=2,turns=5,handed='LEFT')
 # Cap selection + detached watertight sleeve + actual mesh interference tests.
 from mathutils.bvhtree import BVHTree
-def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2,runout_mode='DEPTH'):
+def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2,runout_mode='DEPTH',topology='QUAD'):
  bpy.ops.object.mode_set(mode='OBJECT') if bpy.context.mode!='OBJECT' else None
  bpy.ops.object.select_all(action='SELECT');bpy.ops.object.delete(use_global=False)
  bpy.ops.mesh.primitive_cylinder_add(vertices=48,radius=.008,depth=.010,end_fill_type='NGON')
@@ -84,7 +85,7 @@ def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2,runout_mode='DEP
  bm=bmesh.from_edit_mesh(obj.data)
  for f in bm.faces:f.select_set(len(f.verts)==4)
  bmesh.update_edit_mesh(obj.data)
- assert bpy.ops.mesh.threadmaker(turns=4,bevel=bevel,bevel_segments=3,generate_cap=True,cap_offset=.00035,cap_wall=.0015,cap_relief=.6,invert_base=invert,handed=handed,starts=starts,runout_mode=runout_mode)=={'FINISHED'}
+ assert bpy.ops.mesh.threadmaker(turns=4,bevel=bevel,bevel_segments=3,topology=topology,generate_cap=True,cap_offset=.00035,cap_wall=.0015,cap_relief=.6,invert_base=invert,handed=handed,starts=starts,runout_mode=runout_mode)=={'FINISHED'}
  bm=bmesh.from_edit_mesh(obj.data)
  assert all(e.is_manifold and e.is_contiguous for e in bm.edges),(name,'nonmanifold or wrong orientation')
  assert all(f.calc_area()>1e-14 for f in bm.faces)
@@ -94,7 +95,7 @@ def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2,runout_mode='DEP
  for f in bm.faces:
   (cap if f.select else male).append([v.index for v in f.verts])
  assert cap and male
- assert all(len(f)==4 or len(f)==48 for f in male)
+ if topology=='QUAD':assert all(len(f)==4 or len(f)==48 for f in male)
  # The two parts must share no vertices.
  assert not ({i for f in cap for i in f}&{i for f in male for i in f})
  # Check cap and thread meshes for geometric intersections at assembly
@@ -128,3 +129,41 @@ run('zero runout',24,turns=3,runout=0)
 run('exact pitch with extended fade',40,pitch_mode='DISTANCE',pitch_distance=.00173,runout=1.1,runout_samples=3,bevel=.07)
 cap_case('width cap',runout_mode='WIDTH')
 cap_case('combined cap',runout_mode='COMBINED')
+run('snap default',32,topology='SNAP',runout=.5)
+run('snap bevel',32,topology='SNAP',runout=.49,turns=5,bevel=.07,bevel_segments=1)
+run('snap multi',48,topology='SNAP',starts=2,turns=6,handed='LEFT',bevel=.2,runout=.7)
+run('snap rotated',24,topology='SNAP',angle=.78,bevel=.15,runout=.6)
+run('snap odd count',17,topology='SNAP',bevel=.2,runout_samples=2)
+run('snap exact pitch',40,topology='SNAP',pitch_mode='DISTANCE',pitch_distance=.00173,runout=1.1,runout_samples=2,bevel=.07)
+run('snap cut only',32,topology='SNAP',cut_only=True)
+
+run('snap zero runout',24,topology='SNAP',runout=0)
+run('snap high threshold',32,topology='SNAP',snap_threshold=.20,runout=.9,bevel=.15)
+run('snap width',32,topology='SNAP',runout_mode='WIDTH',bevel=.12,runout=.7)
+run('snap combined',32,topology='SNAP',runout_mode='COMBINED',bevel=.12,runout=.7)
+run('snap internal',32,topology='SNAP',inward=True,bevel=.15,runout=.6)
+cap_case('snap cap',topology='SNAP')
+cap_case('snap cap inverted',topology='SNAP',invert=True,handed='LEFT',starts=2)
+# Verify default operator path and compare the same geometry to forced Quad.
+def compare_default():
+ results=[]
+ for mode in ('QUAD',None):
+  bpy.ops.object.select_all(action='SELECT');bpy.ops.object.delete(use_global=False)
+  bpy.ops.mesh.primitive_cylinder_add(vertices=32,radius=.008,depth=.01)
+  o=bpy.context.object
+  bpy.ops.object.mode_set(mode='EDIT');bpy.ops.mesh.select_mode(type='FACE');bpy.ops.mesh.select_all(action='DESELECT')
+  bm=bmesh.from_edit_mesh(o.data)
+  rim={tuple(v.co) for v in bm.verts}
+  for f in bm.faces:f.select_set(len(f.verts)==4)
+  bmesh.update_edit_mesh(o.data)
+  a=dict(turns=5,bevel=.07,bevel_segments=1,runout=.49)
+  if mode:a['topology']=mode
+  assert bpy.ops.mesh.threadmaker(**a)=={'FINISHED'}
+  bm=bmesh.from_edit_mesh(o.data)
+  assert rim.issubset({tuple(v.co) for v in bm.verts})
+  assert all(e.is_manifold and e.is_contiguous for e in bm.edges)
+  results.append(len(bm.faces)-2)
+  bpy.ops.object.mode_set(mode='OBJECT')
+ assert results[1]<results[0],results
+ print('PASS default snap vs quad: original rims retained, faces',results)
+compare_default()

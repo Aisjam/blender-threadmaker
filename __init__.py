@@ -3,13 +3,14 @@
 import math
 from collections import Counter, defaultdict
 import heapq
+from bisect import bisect_left,bisect_right
 import bpy
 import bmesh
 from mathutils import Vector
 from bpy.props import FloatProperty, IntProperty, EnumProperty, BoolProperty
 
 bl_info = {
-    "name": "ThreadMaker", "author": "Aisjam", "version": (0, 3, 0),
+    "name": "ThreadMaker", "author": "Aisjam", "version": (0, 4, 0),
     "blender": (4, 2, 0), "location": "Mesh Edit Mode > Mesh > ThreadMaker",
     "description": "Create connected helical thread geometry in cylindrical face bands",
     "category": "Mesh",
@@ -314,7 +315,70 @@ def quad_end_patches(coords,params,faces,selected,point,boundary,phase,shape,m,r
         raise ValueError("Quad runout failed topology validation.")
     return coords,result,flags
 
-def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, direction, cut_only, pitch_override=None, bevel=0., bevel_segments=3, quad_runout=True, runout_mode="DEPTH", runout_samples=0):
+def dissolve_inactive_runout(coords,params,faces,selected,fit,depth,m,run,threshold):
+    """Remove redundant zero-relief edges in the end zones only.
+    Keep original rim vertices and the cylinder's angular columns.
+    """
+    low,high,angles,c0,axis,u,v,h,rs,normal_dir,_=fit
+    n=len(low);base_count=2*n
+    tol=max(abs(depth)*threshold, max(rs)*1e-6)
+    def radial_error(i):
+        p=coords[i]-c0;z=p.dot(axis)
+        return abs((p-axis*z).length-(rs[0]+(rs[1]-rs[0])*z/h))
+    def at_end(i):
+        z=params[i][1];return z<=m+run+1e-7*h or z>=h-m-run-1e-7*h
+    inactive=[radial_error(i)<=tol and at_end(i) for i in range(len(coords))]
+    bm=bmesh.new()
+    try:
+        ids=bm.verts.layers.int.new("threadmaker_source")
+        flag=bm.faces.layers.int.new("threadmaker_selected")
+        vs=[bm.verts.new(co) for co in coords]
+        for i,v in enumerate(vs):v[ids]=i
+        for fs,sel in zip(faces,selected):
+            f=bm.faces.new([vs[i] for i in fs])
+            f[flag]=int(sel and not all(inactive[i] for i in fs))
+        bm.normal_update()
+        def flat(f):
+            return not f[flag] and all(inactive[v[ids]] for v in f.verts)
+        cuts=[]
+        for e in bm.edges:
+            if len(e.link_faces)!=2:continue
+            a,b=[v[ids] for v in e.verts]
+            if (a<base_count and b<base_count) or not(inactive[a] and inactive[b]):continue
+            if abs(math.remainder(params[a][0]-params[b][0],TAU))<1e-6:continue
+            if all(flat(f) for f in e.link_faces):cuts.append(e)
+        if cuts:
+            bmesh.ops.dissolve_edges(bm,edges=cuts,use_verts=False,use_face_split=False)
+        # Delete only redundant degree-two vertices on the same original
+        # angular column; never alter the two input boundary rings.
+        dissolve=[]
+        for v in bm.verts:
+            i=v[ids]
+            if i<base_count or not inactive[i] or len(v.link_edges)!=2:continue
+            a,b=[e.other_vert(v) for e in v.link_edges]
+            ai,bi=a[ids],b[ids]
+            if not(inactive[ai] and inactive[bi]):continue
+            if max(abs(math.remainder(params[j][0]-params[i][0],TAU)) for j in (ai,bi))>1e-6:continue
+            if (a.co-v.co).dot(b.co-v.co)>=0:continue
+            if any(f[flag] for f in v.link_faces):continue
+            dissolve.append(v)
+        if dissolve:
+            bmesh.ops.dissolve_verts(bm,verts=dissolve,use_face_split=False,use_boundary_tear=False)
+        # Some snapped cells may have produced unused vertices.
+        for v in list(bm.verts):
+            if not v.link_edges and v[ids]>=base_count:bm.verts.remove(v)
+        ordered=sorted(bm.verts,key=lambda v:v[ids])
+        if [v[ids] for v in ordered[:base_count]]!=list(range(base_count)):
+            raise ValueError("Runout cleanup changed the original cylinder rims.")
+        idx={v:i for i,v in enumerate(ordered)}
+        out=[v.co.copy() for v in ordered]
+        fs=[[idx[v] for v in f.verts] for f in bm.faces]
+        sel=[bool(f[flag]) for f in bm.faces]
+        return out,fs,sel
+    finally:
+        bm.free()
+
+def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, direction, cut_only, pitch_override=None, bevel=0., bevel_segments=3, quad_runout=True, runout_mode="DEPTH", runout_samples=0, snap_runout=False, snap_threshold=.025):
     low,high,angles,c0,axis,u,v,h,rs,normal_dir,boundary=fit
     n=len(low)
     # Reserve a small planar transition band at both ends, keeping all original boundary verts.
@@ -351,10 +415,16 @@ def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, d
             if runout_mode=="WIDTH":f=smoothstep(t*4.)
         else:value=shape(q)
         delta=0 if cut_only else depth*s*value*f
+        if snap_runout and not cut_only and (z<=m+run or z>=h-m-run) and abs(delta)<=depth*snap_threshold:
+            delta=0.
         r=rs[0]+(rs[1]-rs[0])*z/h+delta
         return c0+axis*z+(u*math.cos(at)+v*math.sin(at))*r
     def vid(p):
         theta,z=p
+        if snap_runout and not cut_only and (abs(z-m)<h*1e-8 or abs(z-(h-m))<h*1e-8):
+            # Snap intersections on the end rings to the closest original
+            # radial column, instead of introducing extra angular vertices.
+            theta=min(angles+[TAU],key=lambda a:abs(a-theta))
         at=theta%TAU
         if at<1e-6 or TAU-at<1e-6: at=0.0
         k=(round(at*1e6),round(z/h*1e6))
@@ -371,7 +441,7 @@ def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, d
         if len(ids)<3:return
         if normal_dir<0: ids.reverse()
         faces.append(ids);selected.append(chosen)
-    if quad_runout:
+    if quad_runout or snap_runout:
         # No horizontal cuts in the default path. Existing helical strips
         # carry the fade; optional samples are confined to the end regions.
         levels=[m,h-m]
@@ -419,13 +489,46 @@ def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, d
         if len(bot)<2 or len(top)<2:raise ValueError("Unable to construct end transitions.")
         add_face([i,j]+bot[::-1],False)
         add_face(top+[n+j,n+i],False)
+    if snap_runout and not cut_only:
+        # Snapping can collapse a narrow boundary cell onto a single
+        # angular column. Remove these zero-width cells and conform every
+        # surviving column edge to its neighbours, avoiding T-junctions.
+        columns=defaultdict(list)
+        for ix,(ang,z) in enumerate(params):
+            columns[round(ang,6)].append((z,ix))
+        for items in columns.values():items.sort()
+        fs=[];flags=[]
+        for f,flag in zip(faces,selected):
+            a0=params[f[0]][0]
+            xy=[(a0+math.remainder(params[i][0]-a0,TAU),params[i][1]) for i in f]
+            area=abs(sum(a[0]*b[1]-b[0]*a[1] for a,b in zip(xy,xy[1:]+xy[:1])))
+            if area<h*1e-12:continue
+            out=[]
+            for a,b in zip(f,f[1:]+f[:1]):
+                out.append(a)
+                x,z=params[a];y,w=params[b]
+                if abs(math.remainder(x-y,TAU))<1e-7:
+                    items=columns[round(x,6)]
+                    l=bisect_right(items,(min(z,w)+h*1e-7,float("inf")))
+                    r=bisect_left(items,(max(z,w)-h*1e-7,-1))
+                    between=items[l:r]
+                    if z>w:between.reverse()
+                    out.extend(i for t,i in between)
+            out=list(dict.fromkeys(out))
+            if len(out)>=3:fs.append(out);flags.append(flag)
+        faces,selected=fs,flags
     # Topology check: every generated edge must be paired except original boundary rings.
     edge_counts=Counter(tuple(sorted((a,b))) for f in faces for a,b in zip(f,f[1:]+f[:1]))
     expected={tuple(sorted((i,(i+1)%n))) for i in range(n)}|{tuple(sorted((n+i,n+(i+1)%n))) for i in range(n)}
     actual={edge for edge,cnt in edge_counts.items() if cnt==1}
     if actual!=expected or any(c>2 for c in edge_counts.values()):
         raise ValueError("Generated topology did not pass seam/boundary validation. Try a different turn count or margin.")
-    if quad_runout:
+    if snap_runout and not cut_only:
+        coords,faces,selected=dissolve_inactive_runout(coords,params,faces,selected,fit,depth,m,run,snap_threshold)
+        counts=Counter(tuple(sorted((a,b))) for f in faces for a,b in zip(f,f[1:]+f[:1]))
+        if {e for e,cnt in counts.items() if cnt==1}!=expected or any(cnt>2 for cnt in counts.values()):
+            raise ValueError("Snapped runout did not pass boundary validation. Reduce the snap threshold or use Quad Runout.")
+    elif quad_runout:
         coords,faces,selected=quad_end_patches(coords,params,faces,selected,point,expected,phase,shape,m,run,h)
     return coords,faces,selected,pitch
 
@@ -538,7 +641,9 @@ class MESH_OT_threadmaker(bpy.types.Operator):
     invert_base: BoolProperty(name="Invert Base Direction",description="Move the cap's entry relief to the opposite end of the thread axis",default=False)
     margin: FloatProperty(name="End Margin",description="Unthreaded fraction of full band height at each end",default=.06,min=.01,max=.3,subtype='FACTOR')
     runout: FloatProperty(name="Runout",description="Ramp length at each end in pitch units",default=.4,min=0,max=2)
-    quad_runout: BoolProperty(name="Quad Runout",description="Preserve the helical quad strips and quadrangulate the end transitions without splitting original boundary loops",default=True)
+    topology: EnumProperty(name="Runout Topology",items=[("SNAP","Snapped","Snap end intersections to the original cylinder columns and dissolve inactive edges"),("QUAD","Quad Runout","Use local quad transition patches"),("LEGACY","Legacy","Previous mixed topology with horizontal runout cuts")],default="SNAP")
+    snap_threshold: FloatProperty(name="Snap Threshold",description="Flatten and dissolve relief below this fraction of thread depth, only within the end zones",default=.025,min=0.,max=.25,subtype="FACTOR")
+    quad_runout: BoolProperty(name="Quad Runout",description="Compatibility with earlier ThreadMaker operator calls",default=True,options={"HIDDEN"})
     runout_mode: EnumProperty(name="Runout Mode",items=[("DEPTH","Depth","Fade the radial profile without narrowing"),("WIDTH","Width","Narrow the profile with a short final depth fade"),("COMBINED","Combined","Narrow and fade the profile")],default="DEPTH")
     runout_samples: IntProperty(name="Runout Samples",description="Extra axial samples inside the runout only (0 uses the helical strip samples)",default=0,min=0,max=4)
     starts: IntProperty(name="Starts",description="Number of independent helical starts",default=1,min=1,max=4)
@@ -555,8 +660,9 @@ class MESH_OT_threadmaker(bpy.types.Operator):
         col=l.column();col.enabled=not self.cut_only;col.prop(self,'depth_mode');col.prop(self,'depth' if self.depth_mode=='RELATIVE' else 'depth_distance');col.prop(self,'taper');col.prop(self,'bevel',slider=True);
         if self.bevel>0:col.prop(self,'bevel_segments')
         col.prop(self,'direction');col.prop(self,'runout')
-        l.prop(self,'quad_runout');col.prop(self,'runout_mode')
-        if self.quad_runout:col.prop(self,'runout_samples')
+        l.prop(self,'topology');col.prop(self,'runout_mode')
+        if self.topology!='LEGACY':col.prop(self,'runout_samples')
+        if self.topology=='SNAP':col.prop(self,'snap_threshold',slider=True)
         l.prop(self,'margin');l.prop(self,'smooth')
         l.label(text="Ridges = pitch intervals, not turns per start.",icon="INFO")
         l.separator()
@@ -583,7 +689,10 @@ class MESH_OT_threadmaker(bpy.types.Operator):
                 raise ValueError("Apply non-uniform object or parent scale first.")
             depth=self.depth*sum(fit[8])/2 if self.depth_mode=="RELATIVE" else self.depth_distance/scale[0]
             pitch_override=self.pitch_distance/scale[0] if self.pitch_mode=="DISTANCE" else None
-            coords,newfaces,chosen,pitch=make_plan(fit,self.turns,self.width,self.taper,depth,self.margin,self.runout,self.starts,self.handed,self.direction,self.cut_only,pitch_override,self.bevel,self.bevel_segments,self.quad_runout,self.runout_mode,self.runout_samples)
+            topology=self.topology
+            if self.properties.is_property_set("quad_runout") and not self.properties.is_property_set("topology"):
+                topology="QUAD" if self.quad_runout else "LEGACY"
+            coords,newfaces,chosen,pitch=make_plan(fit,self.turns,self.width,self.taper,depth,self.margin,self.runout,self.starts,self.handed,self.direction,self.cut_only,pitch_override,self.bevel,self.bevel_segments,topology=="QUAD",self.runout_mode,self.runout_samples,topology=="SNAP",self.snap_threshold)
             cap_plan=None
             if self.generate_cap and not self.cut_only:
                 sign=fit[9] if self.direction=="AUTO" else (1 if self.direction=="OUT" else -1)
