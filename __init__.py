@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """ThreadMaker: connected helical topology for cylindrical face bands."""
 import math
-from collections import Counter
+from collections import Counter, defaultdict
+import heapq
 import bpy
 import bmesh
 from mathutils import Vector
 from bpy.props import FloatProperty, IntProperty, EnumProperty, BoolProperty
 
 bl_info = {
-    "name": "ThreadMaker", "author": "Aisjam", "version": (0, 2, 0),
+    "name": "ThreadMaker", "author": "Aisjam", "version": (0, 3, 0),
     "blender": (4, 2, 0), "location": "Mesh Edit Mode > Mesh > ThreadMaker",
     "description": "Create connected helical thread geometry in cylindrical face bands",
     "category": "Mesh",
@@ -174,7 +175,146 @@ def smoothstep(t):
     t=max(0.,min(1.,t))
     return t*t*(3-2*t)
 
-def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, direction, cut_only, pitch_override=None, bevel=0., bevel_segments=3):
+def quad_end_patches(coords,params,faces,selected,point,boundary,phase,shape,m,run,h):
+    """Pair odd-sided cells through the face dual graph, splitting only
+    internal edges. Convert local affected cells into quads using alternating
+    centre fans; inset-ring templates handle collinear boundary vertices.
+    Original boundary edges and unaffected helical quads stay untouched.
+    """
+    edge_faces=defaultdict(list)
+    for fi,face in enumerate(faces):
+        for a,b in zip(face,face[1:]+face[:1]):
+            edge_faces[tuple(sorted((a,b)))].append(fi)
+    adj=[[] for _ in faces]
+    for edge,inc in edge_faces.items():
+        if len(inc)==2:
+            a,b=inc;adj[a].append((b,edge));adj[b].append((a,edge))
+    def local_phase(a,b):
+        x,z=params[a];y,w=params[b]
+        y=x+math.remainder(y-x,TAU)
+        return phase((x,z)),phase((y,w))
+    def crossing_cost(edge):
+        a,b=edge;z=(params[a][1]+params[b][1])*.5
+        if z<=m+run or z>=h-m-run:return 1
+        q0,q1=local_phase(a,b);mid=(q0+q1)*.5
+        # If an odd end requires a route across the band, follow the valley
+        # helical strip rather than crossing crest and flank edge flows.
+        return 1000 if abs(q0-q1)<1e-6 else 5+int(50*shape(mid))
+    costs={e:crossing_cost(e) for e,inc in edge_faces.items() if len(inc)==2}
+    odd={i for i,f in enumerate(faces) if len(f)%2}
+    splits=set()
+    if len(odd)%2:raise ValueError("Quad transition has an odd boundary count.")
+    # Prefer pairing directly within the end patches over cutting into regular strips.
+    while odd:
+        start=min(odd);targets=odd-{start}
+        heap=[(0,start)];dist={start:0};prev={};end=None
+        while heap:
+            cost,v=heapq.heappop(heap)
+            if cost!=dist.get(v):continue
+            if v in targets:end=v;break
+            for w,e in adj[v]:
+                weight=(1 if len(faces[w])!=4 else 5)+costs[e]
+                nc=cost+weight
+                if nc<dist.get(w,float('inf')):
+                    dist[w]=nc;prev[w]=(v,e);heapq.heappush(heap,(nc,w))
+        if end is None:raise ValueError("Could not pair all quad transition boundaries.")
+        cur=end
+        while cur!=start:
+            cur,e=prev[cur]
+            if e in splits:splits.remove(e)
+            else:splits.add(e)
+        odd.remove(start);odd.remove(end)
+    if splits & boundary:raise ValueError("Quad conversion would alter the original boundary.")
+    def uv(ids):
+        a0=params[ids[0]][0]
+        return [(a0+math.remainder(params[i][0]-a0,TAU),params[i][1]) for i in ids]
+    def new(p):
+        idx=len(coords);params.append((p[0]%TAU,p[1]));coords.append(point(p));return idx
+    def avg(xys):return (sum(p[0] for p in xys)/len(xys),sum(p[1] for p in xys)/len(xys))
+    mid={}
+    for e in sorted(splits):
+        mid[e]=new(avg(uv(list(e))))
+    result=[];flags=[]
+    def append(f,sel):
+        result.append(f);flags.append(sel)
+    # Measure collinearity in locally scaled unwrapped coordinates.
+    def corner_quality(poly):
+        pts=uv(poly)
+        ax=(max(p[0] for p in pts)-min(p[0] for p in pts)) or 1
+        az=(max(p[1] for p in pts)-min(p[1] for p in pts)) or 1
+        xy=[(x/ax,z/az) for x,z in pts];scores=[]
+        for a,b,c in zip(xy[-1:]+xy[:-1],xy,xy[1:]+xy[:1]):
+            u=(a[0]-b[0],a[1]-b[1]);v=(c[0]-b[0],c[1]-b[1])
+            den=math.hypot(*u)*math.hypot(*v)
+            scores.append(abs(u[0]*v[1]-u[1]*v[0])/den if den>1e-14 else 0)
+        return min(scores)
+    for f,sel in zip(faces,selected):
+        expanded=[]
+        for a,b in zip(f,f[1:]+f[:1]):
+            expanded.append(a)
+            e=tuple(sorted((a,b)))
+            if e in mid:expanded.append(mid[e])
+        # For parity routes through ordinary quads, use a clean strip split
+        # instead of creating a star or an inset patch along the entire helix.
+        if len(f)==4:
+            em=[mid.get(tuple(sorted((a,b)))) for a,b in zip(f,f[1:]+f[:1])]
+            es=[i for i,x in enumerate(em) if x is not None]
+            if len(es)==2 and (es[1]-es[0])==2:
+                j=es[0];a,b,c,d=[f[(j+k)%4] for k in range(4)]
+                x,y=em[j],em[(j+2)%4]
+                append([a,x,y,d],sel);append([x,b,c,y],sel);continue
+            if len(es)==4:
+                ci=new(avg(uv(f)))
+                for j in range(4):append([f[j],em[j],ci,em[(j-1)%4]],sel)
+                continue
+        count=len(expanded)
+        if count%2:raise ValueError("Quad transition parity failed.")
+        if count==4 and (len(f)==4 or corner_quality(expanded)>1e-5):
+            append(expanded,sel);continue
+        center=avg(uv(expanded))
+        # One centre vertex, choose alternating spokes for the best corners.
+        ci=new(center)
+        def fan(ids,offset):
+            n=len(ids)
+            return [[ids[j%n],ids[(j+1)%n],ids[(j+2)%n],ci] for j in range(offset,offset+n,2)]
+        options=[fan(expanded,k) for k in (0,1)]
+        best=max(options,key=lambda qs:min(corner_quality(q) for q in qs))
+        if count>4 and min(corner_quality(q) for q in best)>1e-5:
+            for q in best:append(q,sel)
+        else:
+            # Inset ring avoids a 180-degree corner on an edge that was split.
+            # This is local, and does not propagate subdivision outside the cell.
+            # Alternate inner points are placed around a small convex ring rather
+            # than duplicating collinear vertices on the original polygon.
+            xy=uv(expanded);cx,cz=center
+            sx=max(abs(x-cx) for x,z in xy);sz=max(abs(z-cz) for x,z in xy)
+            ring=[]
+            # Preserve angular ordering and use a small homothetic inset.
+            # Nudge each inner point toward the mid-angle of its neighbours.
+            for j,(x,z) in enumerate(xy):
+                a=xy[j-1];b=xy[(j+1)%count]
+                tx=.75*x+.125*(a[0]+b[0]);tz=.75*z+.125*(a[1]+b[1])
+                ring.append(new((cx+.48*(tx-cx),cz+.48*(tz-cz))))
+            for j in range(count):
+                k=(j+1)%count;append([expanded[j],expanded[k],ring[k],ring[j]],sel)
+            if count==4:
+                append(ring,sel)
+                # ci unused: remove it in final compact pass.
+            else:
+                options=[fan(ring,k) for k in (0,1)]
+                best=max(options,key=lambda qs:min(corner_quality(q) for q in qs))
+                for q in best:append(q,sel)
+    # Compact unused centre points while keeping existing boundary indices.
+    used={v for f in result for v in f}
+    remap={old:new for new,old in enumerate(sorted(used))}
+    coords=[coords[i] for i in sorted(used)]
+    result=[[remap[i] for i in f] for f in result]
+    counts=Counter(tuple(sorted((a,b))) for f in result for a,b in zip(f,f[1:]+f[:1]))
+    if any(len(f)!=4 or len(set(f))!=4 for f in result) or {e for e,n in counts.items() if n==1}!=boundary or any(n>2 for n in counts.values()):
+        raise ValueError("Quad runout failed topology validation.")
+    return coords,result,flags
+
+def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, direction, cut_only, pitch_override=None, bevel=0., bevel_segments=3, quad_runout=True, runout_mode="DEPTH", runout_samples=0):
     low,high,angles,c0,axis,u,v,h,rs,normal_dir,boundary=fit
     n=len(low)
     # Reserve a small planar transition band at both ends, keeping all original boundary verts.
@@ -194,9 +334,25 @@ def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, d
     s=normal_dir if direction=="AUTO" else (1 if direction=="OUT" else -1)
     if not cut_only and depth>=min(rs)*.95: raise ValueError("Thread depth is too large for this radius.")
     # Use normalized z coordinates for robust welding on small or large models.
-    coords=[]; keys={}; faces=[]; selected=[]
+    coords=[]; keys={}; faces=[]; selected=[]; params=[]
     # indices 0..2n-1 are pre-existing boundary vertices
     coords.extend([t.co.copy() for t in low+high])
+    params.extend([(a,0.) for a in angles]+[(a,h) for a in angles])
+    def point(p):
+        theta,z=p;at=theta%TAU
+        t=min((z-m)/run,(h-m-z)/run)
+        f=smoothstep(t);q=phase((at,z))
+        # Width narrowing is evaluated in phase space, with a nonzero floor.
+        # A short depth fade in Width mode keeps both boundary rings flush.
+        if runout_mode!="DEPTH" and not cut_only:
+            factor=.25+.75*f
+            q=((q%1.)-.5)/factor+.5
+            value=shape(q) if 0<=q<=1 else 0.
+            if runout_mode=="WIDTH":f=smoothstep(t*4.)
+        else:value=shape(q)
+        delta=0 if cut_only else depth*s*value*f
+        r=rs[0]+(rs[1]-rs[0])*z/h+delta
+        return c0+axis*z+(u*math.cos(at)+v*math.sin(at))*r
     def vid(p):
         theta,z=p
         at=theta%TAU
@@ -207,20 +363,32 @@ def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, d
                 near=(k[0]+dx,k[1]+dy)
                 if near in keys:
                     return keys[near]
-        f=smoothstep(min((z-m)/run,(h-m-z)/run))
-        q=phase((at,z)); delta=0 if cut_only else depth*s*shape(q)*f
-        r=rs[0]+(rs[1]-rs[0])*z/h+delta
         idx=len(coords);keys[k]=idx
-        coords.append(c0+axis*z+(u*math.cos(at)+v*math.sin(at))*r)
+        params.append((at,z));coords.append(point((at,z)))
         return idx
     def add_face(ids, chosen):
         ids=list(dict.fromkeys(ids))
         if len(ids)<3:return
         if normal_dir<0: ids.reverse()
         faces.append(ids);selected.append(chosen)
-    levels=sorted(set([m,m+run,h-m-run,h-m]))
-    if bevel>0 and not cut_only and run>active*1e-4:
-        levels=sorted(set(levels+[m+run/3,m+2*run/3,h-m-run/3,h-m-2*run/3]))
+    if quad_runout:
+        # No horizontal cuts in the default path. Existing helical strips
+        # carry the fade; optional samples are confined to the end regions.
+        levels=[m,h-m]
+        if runout_samples and not cut_only:
+            for j in range(1,runout_samples+1):
+                t=j/runout_samples
+                levels.extend([m+run*t,h-m-run*t])
+        levels=sorted(set(levels))
+    else:
+        levels=sorted(set([m,m+run,h-m-run,h-m]))
+        if bevel>0 and not cut_only and run>active*1e-4:
+            levels=sorted(set(levels+[m+run/3,m+2*run/3,h-m-run/3,h-m-2*run/3]))
+    if runout_mode!="DEPTH" and not cut_only:
+        # Keep samples along narrowed crest and flank profiles, including
+        # a midpoint that preserves a visible crest at short widths.
+        breaks=sorted(set(breaks+[.5]+[.5+(x-.5)*.25 for x in breaks]+[.5+(x-.5)*.625 for x in breaks]))
+
     # Estimate maximum subdivisions before mutating BMesh.
     if n*(turns+starts+4)*len(breaks)*5>450000:
         raise ValueError("Thread selection would be too dense. Reduce turns or cylinder segments.")
@@ -257,6 +425,8 @@ def make_plan(fit, turns, width, taper, depth, margin, runout, starts, handed, d
     actual={edge for edge,cnt in edge_counts.items() if cnt==1}
     if actual!=expected or any(c>2 for c in edge_counts.values()):
         raise ValueError("Generated topology did not pass seam/boundary validation. Try a different turn count or margin.")
+    if quad_runout:
+        coords,faces,selected=quad_end_patches(coords,params,faces,selected,point,expected,phase,shape,m,run,h)
     return coords,faces,selected,pitch
 
 def make_cap_plan(fit,pitch,width,taper,depth,margin,starts,handed,bevel,bevel_segments,clearance,wall,relief,invert):
@@ -368,6 +538,9 @@ class MESH_OT_threadmaker(bpy.types.Operator):
     invert_base: BoolProperty(name="Invert Base Direction",description="Move the cap's entry relief to the opposite end of the thread axis",default=False)
     margin: FloatProperty(name="End Margin",description="Unthreaded fraction of full band height at each end",default=.06,min=.01,max=.3,subtype='FACTOR')
     runout: FloatProperty(name="Runout",description="Ramp length at each end in pitch units",default=.4,min=0,max=2)
+    quad_runout: BoolProperty(name="Quad Runout",description="Preserve the helical quad strips and quadrangulate the end transitions without splitting original boundary loops",default=True)
+    runout_mode: EnumProperty(name="Runout Mode",items=[("DEPTH","Depth","Fade the radial profile without narrowing"),("WIDTH","Width","Narrow the profile with a short final depth fade"),("COMBINED","Combined","Narrow and fade the profile")],default="DEPTH")
+    runout_samples: IntProperty(name="Runout Samples",description="Extra axial samples inside the runout only (0 uses the helical strip samples)",default=0,min=0,max=4)
     starts: IntProperty(name="Starts",description="Number of independent helical starts",default=1,min=1,max=4)
     handed: EnumProperty(name="Handedness",items=[('RIGHT','Right-handed',''),('LEFT','Left-handed','')],default='RIGHT')
     direction: EnumProperty(name="Thread Direction",items=[('AUTO','Surface Normal','Follow original faces'),('OUT','External','Raise radially outward'),('IN','Internal','Raise radially inward')],default='AUTO')
@@ -382,6 +555,8 @@ class MESH_OT_threadmaker(bpy.types.Operator):
         col=l.column();col.enabled=not self.cut_only;col.prop(self,'depth_mode');col.prop(self,'depth' if self.depth_mode=='RELATIVE' else 'depth_distance');col.prop(self,'taper');col.prop(self,'bevel',slider=True);
         if self.bevel>0:col.prop(self,'bevel_segments')
         col.prop(self,'direction');col.prop(self,'runout')
+        l.prop(self,'quad_runout');col.prop(self,'runout_mode')
+        if self.quad_runout:col.prop(self,'runout_samples')
         l.prop(self,'margin');l.prop(self,'smooth')
         l.label(text="Ridges = pitch intervals, not turns per start.",icon="INFO")
         l.separator()
@@ -408,7 +583,7 @@ class MESH_OT_threadmaker(bpy.types.Operator):
                 raise ValueError("Apply non-uniform object or parent scale first.")
             depth=self.depth*sum(fit[8])/2 if self.depth_mode=="RELATIVE" else self.depth_distance/scale[0]
             pitch_override=self.pitch_distance/scale[0] if self.pitch_mode=="DISTANCE" else None
-            coords,newfaces,chosen,pitch=make_plan(fit,self.turns,self.width,self.taper,depth,self.margin,self.runout,self.starts,self.handed,self.direction,self.cut_only,pitch_override,self.bevel,self.bevel_segments)
+            coords,newfaces,chosen,pitch=make_plan(fit,self.turns,self.width,self.taper,depth,self.margin,self.runout,self.starts,self.handed,self.direction,self.cut_only,pitch_override,self.bevel,self.bevel_segments,self.quad_runout,self.runout_mode,self.runout_samples)
             cap_plan=None
             if self.generate_cap and not self.cut_only:
                 sign=fit[9] if self.direction=="AUTO" else (1 if self.direction=="OUT" else -1)

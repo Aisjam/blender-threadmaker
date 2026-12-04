@@ -21,6 +21,8 @@ def run(name, segments, angle=0, inward=False, **kwargs):
  bm=bmesh.from_edit_mesh(obj.data)
  assert all(e.is_manifold for e in bm.edges),(name,'nonmanifold',sum(not e.is_manifold for e in bm.edges))
  assert all(v.link_edges for v in bm.verts)
+ assert all(len(f.verts)==4 or len(f.verts)==segments for f in bm.faces) if kwargs.get('quad_runout', True) else True
+ assert all(e.is_contiguous for e in bm.edges)
  assert any(f.select for f in bm.faces)
  assert all(f.calc_area()>1e-14 for f in bm.faces)
  print('PASS',name,len(bm.verts),len(bm.faces),sum(f.select for f in bm.faces))
@@ -73,7 +75,7 @@ run('bevel with rounded runout',48,bevel=.25,bevel_segments=4,runout=.65)
 run('high bevel multi-start',32,bevel=.40,bevel_segments=6,starts=2,turns=5,handed='LEFT')
 # Cap selection + detached watertight sleeve + actual mesh interference tests.
 from mathutils.bvhtree import BVHTree
-def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2):
+def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2,runout_mode='DEPTH'):
  bpy.ops.object.mode_set(mode='OBJECT') if bpy.context.mode!='OBJECT' else None
  bpy.ops.object.select_all(action='SELECT');bpy.ops.object.delete(use_global=False)
  bpy.ops.mesh.primitive_cylinder_add(vertices=48,radius=.008,depth=.010,end_fill_type='NGON')
@@ -82,7 +84,7 @@ def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2):
  bm=bmesh.from_edit_mesh(obj.data)
  for f in bm.faces:f.select_set(len(f.verts)==4)
  bmesh.update_edit_mesh(obj.data)
- assert bpy.ops.mesh.threadmaker(turns=4,bevel=bevel,bevel_segments=3,generate_cap=True,cap_offset=.00035,cap_wall=.0015,cap_relief=.6,invert_base=invert,handed=handed,starts=starts)=={'FINISHED'}
+ assert bpy.ops.mesh.threadmaker(turns=4,bevel=bevel,bevel_segments=3,generate_cap=True,cap_offset=.00035,cap_wall=.0015,cap_relief=.6,invert_base=invert,handed=handed,starts=starts,runout_mode=runout_mode)=={'FINISHED'}
  bm=bmesh.from_edit_mesh(obj.data)
  assert all(e.is_manifold and e.is_contiguous for e in bm.edges),(name,'nonmanifold or wrong orientation')
  assert all(f.calc_area()>1e-14 for f in bm.faces)
@@ -92,6 +94,7 @@ def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2):
  for f in bm.faces:
   (cap if f.select else male).append([v.index for v in f.verts])
  assert cap and male
+ assert all(len(f)==4 or len(f)==48 for f in male)
  # The two parts must share no vertices.
  assert not ({i for f in cap for i in f}&{i for f in male for i in f})
  # Check cap and thread meshes for geometric intersections at assembly
@@ -116,3 +119,12 @@ def cap_case(name,invert=False,handed='RIGHT',starts=1,bevel=.2):
 cap_case('bevel and cap')
 cap_case('inverted base, left-hand multi-start',invert=True,handed='LEFT',starts=2)
 cap_case('sharp profile cap',bevel=0.)
+
+run('width runout',32,bevel=.12,runout_mode='WIDTH',runout=.7)
+run('combined runout',32,bevel=.12,runout_mode='COMBINED',runout=.7,runout_samples=2)
+run('legacy topology',32,quad_runout=False,bevel=.12)
+run('odd circumference',17,turns=3,bevel=.2,runout_samples=1)
+run('zero runout',24,turns=3,runout=0)
+run('exact pitch with extended fade',40,pitch_mode='DISTANCE',pitch_distance=.00173,runout=1.1,runout_samples=3,bevel=.07)
+cap_case('width cap',runout_mode='WIDTH')
+cap_case('combined cap',runout_mode='COMBINED')

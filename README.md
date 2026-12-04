@@ -14,7 +14,7 @@ It's intended for visual modelling, not engineering-accurate or manufacturing-re
 
 Requires Blender 4.2 or newer. Tested on Blender 4.3.2.
 
-1. [Download ThreadMaker v0.2.0](dist/ThreadMaker-0.2.0.zip).
+1. [Download ThreadMaker v0.3.0](dist/ThreadMaker-0.3.0.zip).
 2. In Blender, open **Edit > Preferences > Get Extensions**.
 3. Choose **Install from Disk** and select the ZIP.
 
@@ -25,6 +25,14 @@ Requires Blender 4.2 or newer. Tested on Blender 4.3.2.
 3. Adjust the pitch, width, depth, taper, bevel and runout using **F9** (Adjust Last Operation).
 
 Use **Cut Only** to create and select the helical strips for manual shaping. Enable **Generate Cap Thread** to create a matching internal sleeve with clearance and reversible entry relief. The sleeve is selected; use **P > Selection** to separate it.
+
+## Quad runout (v0.3.0)
+
+**Quad Runout** is enabled by default. The helical profile fades into the cylinder without collapsing its vertices. Local quad transition patches preserve the original boundary rings and the main helical edge flow. Disable it to use the previous mixed-topology mode.
+
+Choose Depth, Width or Combined runout. Start with Depth and zero extra Runout Samples for clean topology; add samples if a long or short fade needs more definition. The selected band is all quads, while existing end caps and the optional cap sleeve are unchanged. Local poles remain, so check bevel/subdivision results for your particular mesh.
+
+![Legacy and quad runout topology comparison](images/04-quad-runout.webp)
 
 ![Threads used in a bottle and packaging visualisation](images/03-packaging.webp)
 

@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "threadmaker"
-version = "0.2.0"
+version = "0.3.0"
 name = "ThreadMaker"
 tagline = "Cut and shape threads directly into cylindrical mesh bands"
 maintainer = "Aisjam"
