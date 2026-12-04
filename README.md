@@ -38,4 +38,4 @@ Created by Aisjam. Part of the [Aisjam Blender Tools](https://github.com/Aisjam/
 
 ## Acknowledgements
 
-ChatGPT assisted with the UX, interface and implementation.
+ChatGPT assisted with implementation. I did the the UX and interface.
