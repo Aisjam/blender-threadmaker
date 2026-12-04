@@ -30,13 +30,11 @@ Use **Cut Only** to create and select the helical strips for manual shaping. Ena
 
 **Snapped** is now the default. End-ring intersections snap to the cylinder's existing vertex columns; collapsed cells and inactive edges are dissolved without moving the original rims. Set Snap Threshold to 2.5% as a starting point. This can leave triangles or n-gons at the termination, but avoids unnecessary quad transition patches. Cut Only retains the original helical selection.
 
-![Quad versus snapped runout](images/05-snapped-runout.webp)
+![Legacy, Quad Runout and Snapped Runout side by side](images/06-runout-comparison.webp)
 
 **Quad Runout** remains available. The helical profile fades into the cylinder without collapsing its vertices. Local quad transition patches preserve the original boundary rings and the main helical edge flow. Choose Legacy to use the previous mixed-topology mode.
 
 Choose Depth, Width or Combined runout. Start with Depth and zero extra Runout Samples for clean topology; add samples if a long or short fade needs more definition. In Quad Runout mode the selected band is all quads, while existing end caps and the optional cap sleeve are unchanged. Local poles remain, so check bevel/subdivision results for your particular mesh.
-
-![Legacy and quad runout topology comparison](images/04-quad-runout.webp)
 
 ![Threads used in a bottle and packaging visualisation](images/03-packaging.webp)
 
