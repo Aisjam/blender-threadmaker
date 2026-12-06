@@ -1,5 +1,7 @@
 # ThreadMaker
 
+[← Back to Aisjam's Blender Tools](https://github.com/Aisjam/Blender)
+
 **It just makes threads.**
 
 ThreadMaker is a small Blender add-on that turns selected cylindrical geometry into a screw thread. No fussing around trying to align Screw modifiers, separate profiles or Boolean cutters. Select the geometry, run ThreadMaker, and adjust the result.
@@ -44,8 +46,22 @@ ThreadMaker preserves the selected band's boundary geometry but rebuilds the fac
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 
-Created by Aisjam. Part of the [Aisjam Blender Tools](https://github.com/Aisjam/Blender) collection.
 
 ## Acknowledgements
 
 ChatGPT assisted with implementation. I did the the UX and interface.
+
+---
+
+## Support & Connect
+
+If you find this tool useful, consider giving the repository a ⭐ on GitHub. It helps others discover the project and supports the continued development of free creative tools.
+
+- [Website](https://aisjam.com.au/)
+- [GitHub](https://github.com/Aisjam)
+- [YouTube — Aisjam](https://www.youtube.com/@Aisjam)
+- [YouTube — Aisjam 3D](https://www.youtube.com/@aisjam3D)
+- [YouTube — Aisjam Immersive](https://www.youtube.com/@AisjamImmersive)
+- [Explore more Blender tools](https://github.com/Aisjam/Blender)
+
+Created by [Aisjam](https://aisjam.com.au/)
